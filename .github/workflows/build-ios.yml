@@ -1,0 +1,49 @@
+# Builds an unsigned iPhone app (.ipa) on GitHub's Mac computers, so no Mac is needed.
+# Sideloadly (on Windows) signs it with your free Apple ID when it installs it on your iPhone.
+# Run it from the repository's Actions tab → "Build iPhone app" → Run workflow.
+# The .ipa appears under the finished run's "Artifacts".
+name: Build iPhone app
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build the app (unsigned, release)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project YamahaRemote.xcodeproj \
+            -target AVRemote \
+            -configuration Release \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee build.log | grep -E "error:|warning: .*deprecated|BUILD (SUCCEEDED|FAILED)" || true
+          test -d build/Release-iphoneos/AVRemote.app
+
+      - name: Show compile errors
+        if: failure()
+        run: grep -E "error:" -A3 build.log | head -n 200 || true
+
+      - name: Package as .ipa
+        run: |
+          mkdir -p Payload
+          cp -R build/Release-iphoneos/AVRemote.app Payload/
+          zip -qry AVRemote.ipa Payload
+          ls -lh AVRemote.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AVRemote-ipa
+          path: AVRemote.ipa
+          retention-days: 30
