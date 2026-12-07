@@ -144,7 +144,7 @@ enum Discovery {
             effectiveMask = 0xFFFF_FF00
         }
         let hostCount = Int(~effectiveMask) - 1
-        report.phoneAddress = wifi.map { dotted($0.ip) } ?? 
+        report.phoneAddress = wifi.map { dotted($0.ip) } ?? ""
         guard hostCount > 0 else { return report }
         report.range = "\(dotted(network + 1)) – \(dotted(network + UInt32(hostCount)))"
 

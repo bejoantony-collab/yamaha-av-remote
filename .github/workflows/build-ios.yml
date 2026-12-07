@@ -21,15 +21,19 @@ jobs:
 
       - name: Build the app (unsigned, release)
         run: |
-          set -o pipefail
+          set +e
           xcodebuild \
             -project YamahaRemote.xcodeproj \
             -target AVRemote \
             -configuration Release \
             -sdk iphoneos \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
-            build 2>&1 | tee build.log | grep -E "error:|warning: .*deprecated|BUILD (SUCCEEDED|FAILED)" || true
-          test -d build/Release-iphoneos/AVRemote.app
+            build > build.log 2>&1
+          status=$?
+          grep -E "error:|BUILD (SUCCEEDED|FAILED)" build.log | head -n 100
+          if [ $status -ne 0 ]; then exit $status; fi
+          # Make sure the app's executable is really there
+          test -f build/Release-iphoneos/AVRemote.app/AVRemote
 
       - name: Show compile errors
         if: failure()
@@ -41,6 +45,7 @@ jobs:
           cp -R build/Release-iphoneos/AVRemote.app Payload/
           zip -qry AVRemote.ipa Payload
           ls -lh AVRemote.ipa
+          unzip -l AVRemote.ipa | grep -q 'Payload/AVRemote.app/AVRemote$'
 
       - uses: actions/upload-artifact@v4
         with:
