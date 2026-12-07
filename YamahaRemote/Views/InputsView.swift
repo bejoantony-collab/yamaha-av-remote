@@ -34,8 +34,9 @@ struct InputsView: View {
         let streaming: Set<String> = ["net_radio", "server", "usb", "bluetooth", "airplay", "spotify", "pandora",
                                       "napster", "siriusxm", "juke", "deezer", "tidal", "qobuz", "mc_link",
                                       "amazon_music", "rhapsody", "alexa"]
-        let video = all.filter { $0.hasPrefix("hdmi") || $0.hasPrefix("av") || $0 == "v_aux" }
-        let net = all.filter { streaming.contains($0) }
+        func key(_ id: String) -> String { id.lowercased().replacingOccurrences(of: " ", with: "_").replacingOccurrences(of: "-", with: "_") }
+        let video = all.filter { key($0).hasPrefix("hdmi") || key($0).hasPrefix("av") || key($0) == "v_aux" }
+        let net = all.filter { streaming.contains(key($0)) || store.inputs[$0]?.playInfoType == "netusb" }
         let other = all.filter { !video.contains($0) && !net.contains($0) }
         return [InputGroup(title: "Video & HDMI", ids: video),
                 InputGroup(title: "Audio, tuner & sync", ids: other),

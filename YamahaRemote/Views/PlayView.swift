@@ -105,15 +105,17 @@ struct TunerPanel: View {
                         }
                     }
                 }
-                Menu {
-                    ForEach(1...40, id: \.self) { n in
-                        Button("Preset \(n)\(store.tunerPresets.contains { $0.id == n } ? " (replace)" : "")") {
-                            store.tunerStore(n)
+                if !store.legacy {
+                    Menu {
+                        ForEach(1...40, id: \.self) { n in
+                            Button("Preset \(n)\(store.tunerPresets.contains { $0.id == n } ? " (replace)" : "")") {
+                                store.tunerStore(n)
+                            }
                         }
+                    } label: {
+                        Label("Save this station", systemImage: "star")
+                            .font(.subheadline.weight(.semibold))
                     }
-                } label: {
-                    Label("Save this station", systemImage: "star")
-                        .font(.subheadline.weight(.semibold))
                 }
                 if store.tunerFuncs.contains("fm_auto_preset") {
                     Button {
@@ -243,6 +245,7 @@ struct NetPanel: View {
             }
             .buttonStyle(.plain)
 
+            if !store.legacy {
             VStack(alignment: .leading, spacing: 10) {
                 SectionTitle(text: "Favorites")
                 if store.netPresets.isEmpty {
@@ -273,6 +276,7 @@ struct NetPanel: View {
                 }
             }
             .card()
+            }
         }
     }
 }

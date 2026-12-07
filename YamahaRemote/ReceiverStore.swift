@@ -144,42 +144,47 @@ final class ReceiverStore: ObservableObject {
 
     // Connection
     @Published var host: String = UserDefaults.standard.string(forKey: "host") ?? ""
-    @Published private(set) var connected = false
-    @Published private(set) var connecting = false
+    @Published var connected = false
+    @Published var connecting = false
     @Published var model = ""
     @Published var deviceName = ""
     @Published var errorMessage: String?
 
     // Capabilities
-    @Published private(set) var zones: [ZoneInfo] = []
-    @Published private(set) var inputs: [String: InputSource] = [:]
-    @Published private(set) var names: [String: String] = [:]
-    @Published private(set) var tunerBands: [String] = ["fm", "am"]
-    @Published private(set) var tunerRanges: [String: NumericRange] = [:]
-    @Published private(set) var tunerPresetType = "common"
+    @Published var zones: [ZoneInfo] = []
+    @Published var inputs: [String: InputSource] = [:]
+    @Published var names: [String: String] = [:]
+    @Published var tunerBands: [String] = ["fm", "am"]
+    @Published var tunerRanges: [String: NumericRange] = [:]
+    @Published var tunerPresetType = "common"
 
     // State
     @Published var zoneID = "main"
-    @Published private(set) var status: [String: ZoneStatus] = [:]
-    @Published private(set) var nowPlaying = NowPlaying()
-    @Published private(set) var tuner = TunerState()
-    @Published private(set) var tunerPresets: [Preset] = []
-    @Published private(set) var netPresets: [Preset] = []
-    @Published private(set) var browse = BrowseState()
-    @Published private(set) var partyMode = false
-    @Published private(set) var systemFuncs: Set<String> = []
-    @Published private(set) var system = SystemStatus()
-    @Published private(set) var dimmerRange = NumericRange(min: -1, max: 4, step: 1)
-    @Published private(set) var speakerPatternCount = 0
-    @Published private(set) var signal = SignalInfo()
-    @Published private(set) var recent: [Preset] = []
-    @Published private(set) var tunerFuncs: Set<String> = []
+    @Published var status: [String: ZoneStatus] = [:]
+    @Published var nowPlaying = NowPlaying()
+    @Published var tuner = TunerState()
+    @Published var tunerPresets: [Preset] = []
+    @Published var netPresets: [Preset] = []
+    @Published var browse = BrowseState()
+    @Published var partyMode = false
+    @Published var systemFuncs: Set<String> = []
+    @Published var system = SystemStatus()
+    @Published var dimmerRange = NumericRange(min: -1, max: 4, step: 1)
+    @Published var speakerPatternCount = 0
+    @Published var signal = SignalInfo()
+    @Published var recent: [Preset] = []
+    @Published var tunerFuncs: Set<String> = []
+
+    /// true when the receiver only speaks the older YNC XML API (no MusicCast).
+    @Published var legacy = false
+    /// YNC source tag for each input that has playback info (e.g. "NET RADIO" → "NET_RADIO").
+    var legacySources: [String: String] = [:]
 
     /// While the user drags a slider we stop overwriting it from polls.
     var isInteracting = false
 
     private var pollTask: Task<Void, Never>?
-    private var lastVolumeSend = Date.distantPast
+    var lastVolumeSend = Date.distantPast
 
     var yxc: YXCClient { YXCClient(host: host) }
     var ync: YNCClient { YNCClient(host: host) }
@@ -250,7 +255,8 @@ final class ReceiverStore: ObservableObject {
         return id.split(separator: "_").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
     }
 
-    func inputIcon(_ id: String) -> String {
+    func inputIcon(_ rawID: String) -> String {
+        let id = rawID.lowercased().replacingOccurrences(of: " ", with: "_").replacingOccurrences(of: "net_radio", with: "net_radio")
         switch id {
         case let s where s.hasPrefix("hdmi"): return "tv"
         case let s where s.hasPrefix("av"): return "rectangle.connected.to.line.below"
@@ -278,15 +284,22 @@ final class ReceiverStore: ObservableObject {
         connecting = true
         defer { connecting = false }
         do {
-            let info = try await yxc.deviceInfo()
-            model = info.string("model_name") ?? "Yamaha"
-            let features = try await yxc.features()
-            parseFeatures(features)
-            if let text = try? await yxc.nameText() { parseNames(text) }
-            if let net = try? await yxc.get("system/getNetworkStatus"), let n = net.string("network_name") {
-                deviceName = n
-            } else {
-                deviceName = model
+            legacy = false
+            legacySources = [:]
+            do {
+                let info = try await yxc.deviceInfo()
+                model = info.string("model_name") ?? "Yamaha"
+                let features = try await yxc.features()
+                parseFeatures(features)
+                if let text = try? await yxc.nameText() { parseNames(text) }
+                if let net = try? await yxc.get("system/getNetworkStatus"), let n = net.string("network_name") {
+                    deviceName = n
+                } else {
+                    deviceName = model
+                }
+            } catch let yxcError {
+                // No MusicCast (YXC) API: fall back to the older XML API.
+                do { try await legacyConnect() } catch { throw yxcError }
             }
             UserDefaults.standard.set(host, forKey: "host")
             connected = true
@@ -295,9 +308,7 @@ final class ReceiverStore: ObservableObject {
             startPolling()
         } catch {
             connected = false
-            if let model = await Discovery.yncModel(host: host) {
-                errorMessage = "Found \(model) at \(host), but its MusicCast control isn't answering. Update the receiver's firmware (Setup › Network › Network Update) so it supports MusicCast, then try again."
-            } else if (error as NSError).code == NSURLErrorNotConnectedToInternet {
+            if (error as NSError).code == NSURLErrorNotConnectedToInternet {
                 errorMessage = "iPhone blocked the connection. Turn on Settings › Privacy & Security › Local Network › AV Remote, then try again."
             } else if (error as NSError).code == NSURLErrorTimedOut || (error as NSError).code == NSURLErrorCannotConnectToHost {
                 errorMessage = "Nothing answered at \(host). Check the address, that the receiver is plugged into the network, and that Network Standby is on."
@@ -414,6 +425,7 @@ final class ReceiverStore: ObservableObject {
     }
 
     func refreshSystem() async {
+        if legacy { await legacyRefreshSystem(); return }
         if let j = try? await yxc.funcStatus() {
             var st = SystemStatus()
             for key in Self.systemToggles.map(\.id) + ["party_mode"] {
@@ -438,6 +450,7 @@ final class ReceiverStore: ObservableObject {
     }
 
     func refreshStatus(_ id: String) async {
+        if legacy { await legacyRefreshStatus(id); return }
         guard let s = try? await yxc.status(zone: id) else { return }
         var st = status[id] ?? ZoneStatus()
         st.power = s.string("power") == "on"
@@ -474,6 +487,14 @@ final class ReceiverStore: ObservableObject {
     }
 
     func refreshPlayback() async {
+        if legacy {
+            switch currentInputType {
+            case "tuner": await legacyRefreshTuner()
+            case "netusb": await legacyRefreshNet()
+            default: break
+            }
+            return
+        }
         switch currentInputType {
         case "tuner":
             guard let t = try? await yxc.tunerPlayInfo() else { return }
@@ -506,6 +527,7 @@ final class ReceiverStore: ObservableObject {
     }
 
     func loadPresets() async {
+        if legacy { await legacyLoadTunerPresets(); return }
         if let j = try? await yxc.tunerPresets(band: tunerPresetType == "common" ? "common" : tuner.band) {
             tunerPresets = j.objects("preset_info").enumerated().compactMap { (idx: Int, p: JSON) -> Preset? in
                 let band = p.string("band") ?? tuner.band
@@ -556,7 +578,7 @@ final class ReceiverStore: ObservableObject {
         }
     }
 
-    private func mutate(_ change: (inout ZoneStatus) -> Void) {
+    func mutate(_ change: (inout ZoneStatus) -> Void) {
         var s = current
         change(&s)
         status[zoneID] = s
@@ -565,10 +587,12 @@ final class ReceiverStore: ObservableObject {
     func togglePower() {
         let z = zoneID, on = !current.power
         mutate { $0.power = on }
+        if legacy { legacyPower(on); return }
         run { try await self.yxc.setPower(zone: z, on ? "on" : "standby") }
     }
 
     func allZonesOff() {
+        if legacy { legacyAllOff(); return }
         let ids = zones.map(\.id)
         run {
             for id in ids { try await self.yxc.setPower(zone: id, "standby") }
@@ -577,6 +601,12 @@ final class ReceiverStore: ObservableObject {
     }
 
     func stepVolume(up: Bool) {
+        if legacy {
+            let v = min(max(current.volume + (up ? 1 : -1), 0), Int(zone?.volume.max ?? 194))
+            mutate { $0.volume = v; $0.actualVolume = nil }
+            legacySetVolume(index: v, refresh: true)
+            return
+        }
         let z = zoneID
         run { try await self.yxc.stepVolume(zone: z, up: up) }
     }
@@ -587,6 +617,7 @@ final class ReceiverStore: ObservableObject {
         let now = Date()
         guard final || now.timeIntervalSince(lastVolumeSend) > 0.12 else { return }
         lastVolumeSend = now
+        if legacy { legacySetVolume(index: value, refresh: final); return }
         let z = zoneID
         run({ try await self.yxc.setVolume(zone: z, value) }, refresh: final)
     }
@@ -594,12 +625,18 @@ final class ReceiverStore: ObservableObject {
     func toggleMute() {
         let z = zoneID, m = !current.mute
         mutate { $0.mute = m }
+        if legacy { legacyMute(m); return }
         run { try await self.yxc.setMute(zone: z, m) }
     }
 
     func selectInput(_ id: String) {
         let z = zoneID
         mutate { $0.input = id }
+        if legacy {
+            legacyInput(id)
+            Task { try? await Task.sleep(nanoseconds: 800_000_000); await self.loadPresets(); await self.refreshPlayback() }
+            return
+        }
         run {
             try await self.yxc.setInput(zone: z, id)
             await self.loadPresets()
@@ -609,24 +646,28 @@ final class ReceiverStore: ObservableObject {
     func selectSoundProgram(_ id: String) {
         let z = zoneID
         mutate { $0.soundProgram = id }
+        if legacy { legacyProgram(id); return }
         run { try await self.yxc.setSoundProgram(zone: z, id) }
     }
 
     func setFlag(_ toggle: SoundToggle, _ on: Bool) {
         let z = zoneID
         mutate { $0.flags[toggle.id] = on }
+        if legacy { legacyFlag(toggle.id, on); return }
         run { try await self.yxc.setFlag(zone: z, toggle.command, on) }
     }
 
     func setTone(bass: Int, treble: Int) {
         let z = zoneID
         mutate { $0.bass = bass; $0.treble = treble }
+        if legacy { legacyTone(bass: bass, treble: treble); return }
         run { try await self.yxc.setToneControl(zone: z, bass: bass, treble: treble) }
     }
 
     func setDialogue(_ v: Int) {
         let z = zoneID
         mutate { $0.dialogue = v }
+        if legacy { legacyDialogue(level: v); return }
         run { try await self.yxc.setDialogueLevel(zone: z, v) }
     }
 
@@ -639,6 +680,7 @@ final class ReceiverStore: ObservableObject {
     func setSleep(_ minutes: Int) {
         let z = zoneID
         mutate { $0.sleep = minutes }
+        if legacy { legacySleep(minutes); return }
         run { try await self.yxc.setSleep(zone: z, minutes: minutes) }
     }
 
@@ -673,7 +715,9 @@ final class ReceiverStore: ObservableObject {
     func setLinkDelay(_ v: String) { zoneSet("setLinkAudioDelay", "delay", v) { $0.linkDelay = v } }
     func setLinkQuality(_ v: String) { zoneSet("setLinkAudioQuality", "mode", v) { $0.linkQuality = v } }
     func setBalance(_ v: Int) { zoneSet("setBalance", "value", String(v)) { $0.balance = v } }
-    func setDialogueLift(_ v: Int) { zoneSet("setDialogueLift", "value", String(v)) { $0.dialogueLift = v } }
+    func setDialogueLift(_ v: Int) {
+        if legacy { mutate { $0.dialogueLift = v }; legacyDialogue(lift: v); return }
+        zoneSet("setDialogueLift", "value", String(v)) { $0.dialogueLift = v } }
     func setEqualizer(low: Int, mid: Int, high: Int) {
         let z = zoneID
         mutate { $0.eqLow = low; $0.eqMid = mid; $0.eqHigh = high }
@@ -684,6 +728,7 @@ final class ReceiverStore: ObservableObject {
 
     func setSystemFlag(_ t: SystemToggle, _ on: Bool) {
         system.flags[t.id] = on
+        if legacy { legacyHdmiOut(t.id, on); return }
         run({
             try await self.yxc.systemSet(t.command, "enable", on ? "true" : "false")
             await self.refreshSystem()
@@ -750,27 +795,29 @@ final class ReceiverStore: ObservableObject {
     }
 
     // Tuner
-    func tunerBand(_ band: String) { run { try await self.yxc.tunerSetBand(band) } }
-    func tunerTune(_ dir: String) { let b = tuner.band; run { try await self.yxc.tunerTune(band: b, dir) } }
-    func tunerFrequency(_ khz: Int) { let b = tuner.band; run { try await self.yxc.tunerSetFrequency(band: b, khz: khz) } }
+    func tunerBand(_ band: String) { if legacy { legacyTunerBand(band); return }; run { try await self.yxc.tunerSetBand(band) } }
+    func tunerTune(_ dir: String) { if legacy { legacyTunerTune(dir); return }; let b = tuner.band; run { try await self.yxc.tunerTune(band: b, dir) } }
+    func tunerFrequency(_ khz: Int) { if legacy { legacyTunerFrequency(khz); return }; let b = tuner.band; run { try await self.yxc.tunerSetFrequency(band: b, khz: khz) } }
     func tunerRecall(_ n: Int) {
+        if legacy { legacyTunerPreset(n); return }
         let z = zoneID, band = tunerPresetType == "common" ? "common" : tuner.band
         run { try await self.yxc.tunerRecallPreset(zone: z, band: band, n) }
     }
     func tunerStore(_ n: Int) { run { try await self.yxc.tunerStorePreset(n); await self.loadPresets() } }
     func tunerAutoPreset() { run { try await self.yxc.tunerStartAutoPreset() } }
-    func tunerSwitchPreset(next: Bool) { run { try await self.yxc.tunerSwitchPreset(next: next) } }
+    func tunerSwitchPreset(next: Bool) { if legacy { legacyTunerStepPreset(next: next); return }; run { try await self.yxc.tunerSwitchPreset(next: next) } }
 
     // Net / USB
-    func playback(_ action: String) { run { try await self.yxc.netPlayback(action) } }
-    func toggleRepeat() { run { try await self.yxc.netToggleRepeat() } }
-    func toggleShuffle() { run { try await self.yxc.netToggleShuffle() } }
+    func playback(_ action: String) { if legacy { legacyPlayback(action); return }; run { try await self.yxc.netPlayback(action) } }
+    func toggleRepeat() { if legacy { legacyToggleRepeat(); return }; run { try await self.yxc.netToggleRepeat() } }
+    func toggleShuffle() { if legacy { legacyToggleShuffle(); return }; run { try await self.yxc.netToggleShuffle() } }
     func netRecall(_ n: Int) { let z = zoneID; run { try await self.yxc.netRecallPreset(zone: z, n) } }
     func netRecallRecent(_ n: Int) { let z = zoneID; run { try await self.yxc.netRecallRecent(zone: z, n) } }
     func netStore(_ n: Int) { run { try await self.yxc.netStorePreset(n); await self.loadPresets() } }
 
     // Browsing
     func loadList(index: Int = 0) async {
+        if legacy { await legacyLoadList(index: index); return }
         let input = current.input
         do {
             let j = try await yxc.netListInfo(input: input, index: index, size: 8)
@@ -793,6 +840,7 @@ final class ReceiverStore: ObservableObject {
     }
 
     func openListItem(_ item: ListItem) async {
+        if legacy { await legacyOpenListItem(item); return }
         let z = zoneID
         do {
             if item.canSelect {
@@ -809,6 +857,7 @@ final class ReceiverStore: ObservableObject {
     }
 
     func listBack() async {
+        if legacy { await legacyListBack(); return }
         let z = zoneID
         do {
             try await yxc.netListControl(type: "return", zone: z)
@@ -828,7 +877,7 @@ final class ReceiverStore: ObservableObject {
             return String(format: "%g", v)
         }
         // RX-A series: 0...161 maps to -80.5 ... +16.5 dB in 0.5 dB steps.
-        if let z = zone, z.volume.max == 161 {
+        if legacy || zone?.volume.max == 161 {
             return String(format: "%.1f dB", -80.5 + Double(s.volume) * 0.5)
         }
         return "\(s.volume)"

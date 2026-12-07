@@ -59,10 +59,6 @@ struct SetupView: View {
                                 VStack(alignment: .leading) {
                                     Text(r.name).font(.headline)
                                     Text("\(r.model) · \(r.host)").font(.caption).foregroundStyle(Theme.secondary)
-                                    if r.legacyOnly {
-                                        Text("Needs a firmware update for MusicCast control")
-                                            .font(.caption2).foregroundStyle(.yellow)
-                                    }
                                 }
                                 Spacer()
                                 Image(systemName: "chevron.right").foregroundStyle(Theme.secondary)
@@ -162,7 +158,7 @@ struct SetupView: View {
         found = result.found
         scanning = false
         scannedOnce = true
-        if found.count == 1 && !found[0].legacyOnly {
+        if found.count == 1 {
             await store.connect(to: found[0].host)
         }
     }

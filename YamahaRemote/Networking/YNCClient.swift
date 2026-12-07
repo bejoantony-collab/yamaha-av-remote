@@ -71,3 +71,81 @@ struct YNCClient {
         return xml.contains("<Mode>On</Mode>")
     }
 }
+
+// MARK: - Minimal XML tree for YNC replies
+
+final class XMLNode {
+    let name: String
+    var text = ""
+    var children: [XMLNode] = []
+    weak var parent: XMLNode?
+
+    init(name: String) { self.name = name }
+
+    func child(_ name: String) -> XMLNode? { children.first { $0.name == name } }
+
+    /// Looks up a slash-separated path, e.g. "Basic_Status/Volume/Lvl/Val".
+    func at(_ path: String) -> XMLNode? {
+        var node: XMLNode? = self
+        for part in path.split(separator: "/") { node = node?.child(String(part)) }
+        return node
+    }
+
+    func string(_ path: String) -> String? {
+        at(path).map { $0.text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    }
+
+    func int(_ path: String) -> Int? { string(path).flatMap { Int($0) } }
+
+    static func parse(_ data: Data) -> XMLNode? {
+        let builder = XMLTreeBuilder()
+        let parser = XMLParser(data: data)
+        parser.delegate = builder
+        guard parser.parse() else { return nil }
+        return builder.root
+    }
+}
+
+private final class XMLTreeBuilder: NSObject, XMLParserDelegate {
+    var root: XMLNode?
+    private var current: XMLNode?
+
+    func parser(_ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+                qualifiedName qName: String?, attributes attributeDict: [String: String] = [:]) {
+        let node = XMLNode(name: elementName)
+        node.parent = current
+        current?.children.append(node)
+        if root == nil { root = node }
+        current = node
+    }
+
+    func parser(_ parser: XMLParser, foundCharacters string: String) {
+        current?.text += string
+    }
+
+    func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
+        current = current?.parent
+    }
+}
+
+extension YNCClient {
+    /// Sends a GET command and returns the node under YAMAHA_AV (e.g. the <Main_Zone> element).
+    func query(_ body: String) async throws -> XMLNode {
+        let text = try await send(body, cmd: "GET")
+        guard let root = XMLNode.parse(Data(text.utf8)), let first = root.children.first else {
+            throw ReceiverError.invalidResponse
+        }
+        return first
+    }
+
+    /// Wraps `inner` in zone/source tags and sends it as a PUT.
+    func put(_ tag: String, _ inner: String) async throws {
+        try await send("<\(tag)>\(inner)</\(tag)>")
+    }
+
+    static func xmlEscape(_ s: String) -> String {
+        s.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+    }
+}
