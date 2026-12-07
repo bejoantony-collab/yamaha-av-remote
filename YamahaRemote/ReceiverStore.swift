@@ -295,7 +295,15 @@ final class ReceiverStore: ObservableObject {
             startPolling()
         } catch {
             connected = false
-            errorMessage = "Couldn't reach \(host). \(error.localizedDescription)"
+            if let model = await Discovery.yncModel(host: host) {
+                errorMessage = "Found \(model) at \(host), but its MusicCast control isn't answering. Update the receiver's firmware (Setup › Network › Network Update) so it supports MusicCast, then try again."
+            } else if (error as NSError).code == NSURLErrorNotConnectedToInternet {
+                errorMessage = "iPhone blocked the connection. Turn on Settings › Privacy & Security › Local Network › AV Remote, then try again."
+            } else if (error as NSError).code == NSURLErrorTimedOut || (error as NSError).code == NSURLErrorCannotConnectToHost {
+                errorMessage = "Nothing answered at \(host). Check the address, that the receiver is plugged into the network, and that Network Standby is on."
+            } else {
+                errorMessage = "Couldn't reach \(host). \(error.localizedDescription)"
+            }
         }
     }
 

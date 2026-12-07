@@ -7,6 +7,9 @@ struct SetupView: View {
     @State private var progress = 0.0
     @State private var found: [FoundReceiver] = []
     @State private var scannedOnce = false
+    @State private var report = ScanReport()
+    @State private var customRange = ""
+    @State private var showAdvanced = false
 
     var body: some View {
         ScrollView {
@@ -56,6 +59,10 @@ struct SetupView: View {
                                 VStack(alignment: .leading) {
                                     Text(r.name).font(.headline)
                                     Text("\(r.model) · \(r.host)").font(.caption).foregroundStyle(Theme.secondary)
+                                    if r.legacyOnly {
+                                        Text("Needs a firmware update for MusicCast control")
+                                            .font(.caption2).foregroundStyle(.yellow)
+                                    }
                                 }
                                 Spacer()
                                 Image(systemName: "chevron.right").foregroundStyle(Theme.secondary)
@@ -65,11 +72,44 @@ struct SetupView: View {
                         .buttonStyle(.plain)
                     }
 
-                    if scannedOnce && !scanning && found.isEmpty {
-                        Text("No receiver answered. Make sure the receiver's Network Standby is on (Setup › Network) and that you allowed Local Network access for this app in iPhone Settings, then try again or enter the IP address below.")
-                            .font(.footnote)
-                            .foregroundStyle(Theme.secondary)
+                    if scannedOnce && !scanning {
+                        if !report.range.isEmpty {
+                            Text("Searched \(report.range)" + (report.phoneAddress.isEmpty ? "" : " (this iPhone is \(report.phoneAddress))"))
+                                .font(.caption).foregroundStyle(Theme.secondary)
+                        }
+                        if report.noWifi {
+                            Text("This iPhone isn't on Wi-Fi. Join the same Wi-Fi network as the receiver.")
+                                .font(.footnote).foregroundStyle(.yellow)
+                        } else if report.localNetworkBlocked {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("iPhone is blocking the search. Turn on Local Network for AV Remote, then search again.")
+                                    .font(.footnote).foregroundStyle(.yellow)
+                                Button("Open Settings") {
+                                    if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
+                                }
+                                .font(.footnote.weight(.semibold))
+                            }
+                        } else if found.isEmpty {
+                            Text("No receiver answered. On the receiver, check Setup › Network › Information for its IP address and enter it below. If it starts with different numbers than this iPhone's address, your Wi-Fi extender is giving it a separate network: search that range under \"Search another address range\", or connect the iPhone to the extender's Wi-Fi. Also make sure Network Standby is on (Setup › Network).")
+                                .font(.footnote)
+                                .foregroundStyle(Theme.secondary)
+                        }
                     }
+
+                    DisclosureGroup("Search another address range", isExpanded: $showAdvanced) {
+                        HStack {
+                            TextField("e.g. 192.168.0", text: $customRange)
+                                .keyboardType(.decimalPad)
+                                .padding(10)
+                                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
+                            Button("Search") { Task { await scan(custom: customRange) } }
+                                .buttonStyle(.bordered)
+                                .disabled(scanning || Discovery.parsePrefix(customRange) == nil)
+                        }
+                        .padding(.top, 8)
+                    }
+                    .font(.footnote)
+                    .tint(Theme.accent)
                 }
                 .card()
 
@@ -86,7 +126,7 @@ struct SetupView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(manualHost.isEmpty || store.connecting)
-                    Text("Find the address on the receiver's front panel under Setup › Network › Information, or in your router's device list.")
+                    Text("To find it: on the receiver's front panel or on-screen menu, go to Setup › Network › Information (IP Address). Your router or extender app's device list shows it too.")
                         .font(.footnote)
                         .foregroundStyle(Theme.secondary)
                 }
@@ -102,18 +142,28 @@ struct SetupView: View {
         }
     }
 
-    private func scan() async {
+    private func scan(custom: String? = nil) async {
         scanning = true
         progress = 0
         found = []
-        let results = await Discovery.scan { p in
+        var result = await Discovery.scan(customPrefix: custom) { p in
             Task { @MainActor in progress = p }
         }
-        found = results
+        // The very first search is often refused while iOS shows the
+        // Local Network prompt. Give the user a moment and try once more.
+        if !scannedOnce && result.found.isEmpty && !result.noWifi {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            progress = 0
+            result = await Discovery.scan(customPrefix: custom) { p in
+                Task { @MainActor in progress = p }
+            }
+        }
+        report = result
+        found = result.found
         scanning = false
         scannedOnce = true
-        if results.count == 1 {
-            await store.connect(to: results[0].host)
+        if found.count == 1 && !found[0].legacyOnly {
+            await store.connect(to: found[0].host)
         }
     }
 }
