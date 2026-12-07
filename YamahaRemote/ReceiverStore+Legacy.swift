@@ -89,8 +89,8 @@ extension ReceiverStore {
     /// falling back to the RX-A3040's list.
     private func legacyProgramList() async -> [String] {
         guard let url = URL(string: "http://\(host)/YamahaRemoteControl/desc.xml"),
-              let result = try? await URLSession.shared.data(from: url) else { return Self.legacyPrograms }
-        let text = String(decoding: result.0, as: UTF8.self)
+              let download = try? await URLSession.shared.data(from: url) else { return Self.legacyPrograms }
+        let text = String(decoding: download.0, as: UTF8.self)
         guard let anchor = text.range(of: ">Hall in Munich<") else { return Self.legacyPrograms }
         // Walk back to the start of the enclosing parameter list and forward to its end.
         let before = text[..<anchor.lowerBound]
